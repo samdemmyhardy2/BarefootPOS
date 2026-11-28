@@ -12,8 +12,13 @@ function readCachedOrders(): Order[] {
     return [];
   }
 }
+/** Closed orders kept on the device for offline viewing; the full history stays on the server. */
+const CACHED_CLOSED_ORDERS = 150;
 function writeCachedOrders(orders: Order[]) {
-  try { localStorage.setItem(ORDERS_KEY, JSON.stringify(orders)); } catch { /* The ticket is still held in memory for this visit. */ }
+  // Open tickets are always kept. Older closed orders would fill the browser's ~5 MB and block saving signed bills.
+  const closed = orders.filter((order) => order.status === "COMPLETED" || order.status === "CANCELLED").sort((left, right) => right.createdAt.localeCompare(left.createdAt)).slice(0, CACHED_CLOSED_ORDERS);
+  const kept = new Set([...orders.filter((order) => order.status !== "COMPLETED" && order.status !== "CANCELLED"), ...closed]);
+  try { localStorage.setItem(ORDERS_KEY, JSON.stringify(orders.filter((order) => kept.has(order)))); } catch { /* The ticket is still held in memory for this visit. */ }
 }
 function deskMenu() {
   const map = new Map<string, MenuItem>();
@@ -110,6 +115,7 @@ function eventSourceUrl(token: string) {
 
 let alertContext: AudioContext | null = null;
 let alertEnabled = false;
+let pendingAlert: "new" | "ready" | null = null;
 const alertWatchers = new Set<() => void>();
 
 function alertAudio() {
@@ -134,13 +140,25 @@ export function watchOrderAlerts(listener: () => void) {
   return () => { alertWatchers.delete(listener); };
 }
 
-/** iPad will not play a later alert until the screen has been tapped once. */
+/** A browser will not play a later alert until the screen has been tapped once. */
 export async function enableOrderAlerts() {
   const context = alertAudio();
   if (!context) return false;
   if (context.state === "suspended") await context.resume().catch(() => undefined);
   const running = context.state === "running";
+  if (running) {
+    const buffer = context.createBuffer(1, 1, 22050);
+    const source = context.createBufferSource();
+    source.buffer = buffer;
+    source.connect(context.destination);
+    source.start();
+  }
   markAlerts(running);
+  if (running && pendingAlert) {
+    const kind = pendingAlert;
+    pendingAlert = null;
+    void playOrderAlert(kind);
+  }
   return running;
 }
 
@@ -154,25 +172,32 @@ if (typeof window !== "undefined") {
 export async function playOrderAlert(kind: "new" | "ready") {
   try {
     const context = alertAudio();
-    if (!context || context.state !== "running") return;
-    const notes = kind === "new" ? [784, 988, 784, 1175, 784, 988, 1175] : [659, 880, 659];
+    if (!context) return;
+    if (context.state !== "running") await context.resume().catch(() => undefined);
+    if (context.state !== "running") {
+      pendingAlert = kind;
+      return;
+    }
+    pendingAlert = null;
+    markAlerts(true);
+    const notes = kind === "new" ? [880, 1175, 880, 1568, 880, 1175, 1568] : [659, 880, 659];
     const start = context.currentTime + 0.02;
     notes.forEach((frequency, index) => {
       const oscillator = context.createOscillator();
       const gain = context.createGain();
-      const at = start + index * 0.17;
+      const at = start + index * 0.16;
       oscillator.type = "square";
       oscillator.frequency.value = frequency;
       gain.gain.setValueAtTime(0.0001, at);
-      gain.gain.exponentialRampToValueAtTime(0.72, at + 0.015);
-      gain.gain.exponentialRampToValueAtTime(0.0001, at + 0.15);
+      gain.gain.exponentialRampToValueAtTime(0.95, at + 0.012);
+      gain.gain.exponentialRampToValueAtTime(0.0001, at + 0.14);
       oscillator.connect(gain);
       gain.connect(context.destination);
       oscillator.start(at);
-      oscillator.stop(at + 0.16);
+      oscillator.stop(at + 0.15);
     });
   } catch {
-    // A browser can still block audio until the next tap. The order itself is unaffected.
+    pendingAlert = kind;
   }
 }
 

@@ -192,7 +192,7 @@ function stayClusters(bars: PlacedStay[], keepTurnover: boolean) {
 
 export type CalendarStay = LocalStay;
 
-export function RoomCalendar({ reloadToken = 0, onVacant, onStay, onUnassigned, onMove }: { reloadToken?: number; onVacant: (roomId: string, date: string) => void; onStay: (roomId: string, stayId: string) => void; onUnassigned?: (stay: CalendarStay) => void; onMove?: (stay: CalendarStay, room: { id: string; roomNumber: string }) => Promise<void> }) {
+export function RoomCalendar({ reloadToken = 0, selectedStayId, onVacant, onStay, onUnassigned, onMove }: { reloadToken?: number; selectedStayId?: string | null; onVacant: (roomId: string, date: string) => void; onStay: (roomId: string, stayId: string) => void; onUnassigned?: (stay: CalendarStay) => void; onMove?: (stay: CalendarStay, room: { id: string; roomNumber: string }) => Promise<void> }) {
   const [page, setPage] = useState<(typeof SPANS)[number][0]>(14);
   const [from, setFrom] = useState(() => isoDate(addDays(new Date(), -PAST)));
   const [to, setTo] = useState(() => isoDate(addDays(new Date(), FUTURE)));
@@ -486,7 +486,7 @@ export function RoomCalendar({ reloadToken = 0, onVacant, onStay, onUnassigned, 
             </div>;
           })}
         </div>
-        {rooms.map((room) => <RoomRow key={room.id} room={room} from={from} span={span} today={today} now={now} matchIds={guestNeedle ? matchIds : null} drag={drag} onVacant={onVacant} onStay={onStay} onUnassigned={onUnassigned} onGrab={onMove ? (event, stay) => grabStay(event, stay, room.id) : undefined} clickBlocked={() => suppressClickRef.current} />)}
+        {rooms.map((room) => <RoomRow key={room.id} room={room} from={from} span={span} today={today} now={now} selectedStayId={selectedStayId} matchIds={guestNeedle ? matchIds : null} drag={drag} onVacant={onVacant} onStay={onStay} onUnassigned={onUnassigned} onGrab={onMove ? (event, stay) => grabStay(event, stay, room.id) : undefined} clickBlocked={() => suppressClickRef.current} />)}
         {!rooms.length && !loading && <p className="px-4 py-10 text-center text-sm text-muted">No rooms yet.</p>}
       </div>
     </div>}
@@ -504,8 +504,12 @@ export function RoomCalendar({ reloadToken = 0, onVacant, onStay, onUnassigned, 
   </section>;
 }
 
-function RoomRow({ room, from, span, today, now, matchIds, drag, onVacant, onStay, onUnassigned, onGrab, clickBlocked }: { room: LocalRoom; from: string; span: number; today: string; now: Date; matchIds: Set<string> | null; drag: GuestDrag | null; onVacant: (roomId: string, date: string) => void; onStay: (roomId: string, stayId: string) => void; onUnassigned?: (stay: LocalStay) => void; onGrab?: (event: ReactPointerEvent<HTMLElement>, stay: LocalStay) => void; clickBlocked: () => boolean }) {
+function RoomRow({ room, from, span, today, now, selectedStayId, matchIds, drag, onVacant, onStay, onUnassigned, onGrab, clickBlocked }: { room: LocalRoom; from: string; span: number; today: string; now: Date; selectedStayId?: string | null; matchIds: Set<string> | null; drag: GuestDrag | null; onVacant: (roomId: string, date: string) => void; onStay: (roomId: string, stayId: string) => void; onUnassigned?: (stay: LocalStay) => void; onGrab?: (event: ReactPointerEvent<HTMLElement>, stay: LocalStay) => void; clickBlocked: () => boolean }) {
   const synthetic = room.id === "unassigned";
+  const placedBars = room.stays.map((stay) => placeStay(stay, from, span, today, now)).filter((bar): bar is PlacedStay => Boolean(bar));
+  const checkedOutBars = placedBars.filter((bar) => bar.stay.checkedOut).map((bar) => [bar]);
+  const activeBars = placedBars.filter((bar) => !bar.stay.checkedOut);
+  const stayGroups = [...checkedOutBars, ...(synthetic ? stayClusters(activeBars, false) : activeBars.map((bar) => [bar]))];
   const openStay = room.stays.find((stay) => !stay.checkedOut);
   const openRoom = () => {
     if (room.status === "AVAILABLE") onVacant(room.id, today);
@@ -532,23 +536,24 @@ function RoomRow({ room, from, span, today, now, matchIds, drag, onVacant, onSta
         <span className="block truncate text-[11px] font-extrabold">{room.status === "MAINTENANCE" ? "Under maintenance" : "Archived"}</span>
         <span className="block truncate text-[9px] font-semibold opacity-80">{roomLabel(room.roomNumber)}</span>
       </div>}
-      {room.status !== "MAINTENANCE" && room.status !== "ARCHIVED" && stayClusters(room.stays.map((stay) => placeStay(stay, from, span, today, now)).filter((bar): bar is PlacedStay => Boolean(bar)), !synthetic).map((group) => {
+      {room.status !== "MAINTENANCE" && room.status !== "ARCHIVED" && stayGroups.map((group) => {
         if (group.length === 1) {
           const bar = group[0];
           const matched = matchIds?.has(bar.stay.id) ?? false;
+          const selected = selectedStayId === bar.stay.id;
           const grabbable = Boolean(onGrab && !bar.stay.checkedOut);
-          return <button key={bar.stay.id} type="button" aria-label={synthetic ? `Assign ${bar.stay.guestName} to a room` : bar.stay.guestName} title={grabbable ? "Drag to another room" : undefined} onPointerDown={(event) => onGrab?.(event, bar.stay)} onClick={() => openBar(bar.stay)} className={`absolute top-[8px] z-[2] h-10 overflow-hidden rounded-md border px-2 text-left leading-tight ${barTone(bar.stay, today)} ${matched ? "ring-2 ring-[#ed168c]" : ""} ${matchIds && !matched ? "opacity-35" : ""} ${grabbable ? "cursor-grab touch-none active:cursor-grabbing" : ""} ${drag?.stay.id === bar.stay.id ? "opacity-40" : ""}`} style={{ left: bar.start * DAY + 3, width: (bar.end - bar.start) * DAY - 6 }}>
+          return <button key={bar.stay.id} type="button" aria-label={synthetic ? `Assign ${bar.stay.guestName} to a room` : bar.stay.guestName} aria-pressed={selected} title={grabbable ? "Drag to another room" : undefined} onPointerDown={(event) => onGrab?.(event, bar.stay)} onClick={() => openBar(bar.stay)} className={`absolute top-[8px] ${bar.stay.checkedOut ? "z-[1]" : "z-[2]"} h-10 overflow-hidden rounded-md border px-2 text-left leading-tight ${barTone(bar.stay, today)} ${matched || selected ? "ring-2 ring-[#ed168c]" : ""} ${matchIds && !matched ? "opacity-35" : ""} ${grabbable ? "cursor-grab touch-none active:cursor-grabbing" : ""} ${drag?.stay.id === bar.stay.id ? "opacity-40" : ""}`} style={{ left: bar.start * DAY + 3, width: (bar.end - bar.start) * DAY - 6 }}>
             <span className="block truncate text-[11px] font-extrabold">{bar.stay.guestName}</span>
             <span className="block truncate text-[9px] font-semibold opacity-80">{bar.caption}</span>
           </button>;
         }
-        return <OverlapMenu key={group.map((bar) => bar.stay.id).join(":")} bars={group} faded={Boolean(matchIds && group.every((bar) => !matchIds.has(bar.stay.id)))} highlighted={Boolean(matchIds && group.some((bar) => matchIds.has(bar.stay.id)))} onOpen={openBar} onGrab={onGrab} dragging={Boolean(drag)} />;
+        return <OverlapMenu key={group.map((bar) => bar.stay.id).join(":")} bars={group} selectedStayId={selectedStayId} faded={Boolean(matchIds && group.every((bar) => !matchIds.has(bar.stay.id)))} highlighted={Boolean(matchIds && group.some((bar) => matchIds.has(bar.stay.id)) || group.some((bar) => bar.stay.id === selectedStayId))} onOpen={openBar} onGrab={onGrab} dragging={Boolean(drag)} />;
       })}
     </div>
   </div>;
 }
 
-function OverlapMenu({ bars, faded, highlighted, onOpen, onGrab, dragging }: { bars: PlacedStay[]; faded: boolean; highlighted: boolean; onOpen: (stay: LocalStay) => void; onGrab?: (event: ReactPointerEvent<HTMLElement>, stay: LocalStay) => void; dragging: boolean }) {
+function OverlapMenu({ bars, selectedStayId, faded, highlighted, onOpen, onGrab, dragging }: { bars: PlacedStay[]; selectedStayId?: string | null; faded: boolean; highlighted: boolean; onOpen: (stay: LocalStay) => void; onGrab?: (event: ReactPointerEvent<HTMLElement>, stay: LocalStay) => void; dragging: boolean }) {
   const [open, setOpen] = useState(false);
   const [box, setBox] = useState({ top: 0, left: 0, width: 240 });
   const anchorRef = useRef<HTMLButtonElement>(null);
@@ -611,7 +616,7 @@ function OverlapMenu({ bars, faded, highlighted, onOpen, onGrab, dragging }: { b
       <span className="block truncate text-[9px] font-semibold opacity-80">{names.join(", ")}</span>
     </button>
     {open && createPortal(<div ref={menuRef} data-stay-menu onMouseEnter={show} onMouseLeave={hide} className="fixed z-[80] max-h-64 overflow-y-auto rounded-xl border border-[#f1dfe7] bg-white py-1 shadow-card" style={{ top: box.top, left: box.left, width: box.width }}>
-      {ordered.map((bar) => <button key={bar.stay.id} type="button" title={onGrab && !bar.stay.checkedOut ? "Drag to another room" : undefined} onPointerDown={(event) => onGrab?.(event, bar.stay)} onClick={() => { pinnedRef.current = false; setOpen(false); onOpen(bar.stay); }} className={`block w-full px-3 py-2 text-left hover:bg-[#fff4f9] ${onGrab && !bar.stay.checkedOut ? "cursor-grab touch-none" : ""}`}>
+      {ordered.map((bar) => <button key={bar.stay.id} type="button" aria-pressed={selectedStayId === bar.stay.id} title={onGrab && !bar.stay.checkedOut ? "Drag to another room" : undefined} onPointerDown={(event) => onGrab?.(event, bar.stay)} onClick={() => { pinnedRef.current = false; setOpen(false); onOpen(bar.stay); }} className={`block w-full px-3 py-2 text-left hover:bg-[#fff4f9] ${selectedStayId === bar.stay.id ? "bg-pink-50" : ""} ${onGrab && !bar.stay.checkedOut ? "cursor-grab touch-none" : ""}`}>
         <span className="block truncate text-[12px] font-bold text-ink">{bar.stay.guestName}</span>
         <span className="block truncate text-[10px] text-muted">{formatDay(bar.stay.startDate)} – {formatDay(bar.stay.leaveDate || bar.stay.endDate)} · {bar.caption}</span>
       </button>)}

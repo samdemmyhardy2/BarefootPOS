@@ -24,7 +24,7 @@ function openPdf(file: File) {
   window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
 }
 
-type SlipRow = { left: string; right?: string; note?: string };
+type SlipRow = { left: string; right?: string; note?: string; signatureImage?: string; signatureName?: string };
 type SlipPayload = {
   title: string;
   restaurantName: string;
@@ -38,6 +38,7 @@ type SlipPayload = {
   signatureName?: string;
   signatureNote?: string;
   signatureImage?: string;
+  signatures?: { label?: string; name?: string; image: string }[];
   logoImage?: string;
   footer: string;
   orderId?: string;
@@ -97,6 +98,13 @@ function chargeSign(charge: RoomCharge, order?: Order) {
   return null;
 }
 
+function chargeSigns(charge: RoomCharge, order?: Order) {
+  const signs: GuestSign[] = [];
+  rememberSign(signs, guestSign(charge.signedByName, charge.signatureData));
+  if (order) for (const sign of orderSigns(order)) rememberSign(signs, sign);
+  return signs;
+}
+
 function orderSigns(order: Order) {
   const signs: GuestSign[] = [];
   rememberSign(signs, guestSign(order.roomCharge?.signedByName, order.roomCharge?.signatureData));
@@ -117,6 +125,10 @@ function uniqueRooms<T extends { roomNumber: string | number; guestName: string;
 
 function SignMark({ sign }: { sign: GuestSign }) {
   return <div className="mt-3"><img src={sign.data} alt={`Signature by ${sign.name}`} className="mx-auto h-14 max-w-[220px] object-contain" /><div className="mx-auto mt-1 h-px w-48 bg-slate-800" /><p className="mt-1 text-center text-[10px] font-semibold text-slate-700">{sign.name}</p></div>;
+}
+
+function PaidStamp() {
+  return <p className="pointer-events-none absolute inset-0 z-20 flex items-center justify-center overflow-hidden" aria-hidden="true"><span className="-rotate-[28deg] select-none text-[40px] font-black uppercase leading-none tracking-[0.22em] text-[#b5b5b5]">PAID</span></p>;
 }
 
 function clip(value: string, max: number) {
@@ -259,11 +271,18 @@ export function ReceiptPreview({ receipt, restaurantName, restaurantLogoUrl, onC
     return () => { cancelled = true; };
   }, []);
   const isFolio = receipt.paymentMethod === "ROOM_CHECKOUT";
+  const checkout = receipt.receiptKind === "STAY_CHECKOUT";
   const folioCharges = receipt.folioCharges?.filter((charge) => charge.kind !== "ROOM_FEE");
   const folioPriced = folioCharges?.map((charge) => {
-    const order = charge.orderId ? receipt.orders.find((candidate) => candidate.id === charge.orderId) : undefined;
+    const orderId = charge.orderId ?? charge.lines?.find((line) => line.orderId)?.orderId;
+    const order = orderId ? receipt.orders.find((candidate) => candidate.id === orderId) : undefined;
     return { charge, order, ...priceFolioCharge(charge, order, settingsRate) };
   });
+  const orderIsPaid = (order: Order) => order.paymentStatus === "PAID" || Boolean(folioCharges?.some((charge) =>
+    charge.settledAt && (charge.orderId === order.id || charge.lines?.some((line) => line.orderId === order.id)),
+  ));
+  const orderPaymentText = (order: Order) => orderIsPaid(order) ? "Paid" : order.paymentStatus === "ROOM_FOLIO" ? "On room folio" : "Unpaid";
+  const paymentText = receipt.paymentMethod === "CASH" ? "Cash · Paid" : receipt.paymentMethod === "CARD" ? "Card · Paid" : receipt.paymentMethod === "PROMPTPAY" ? "PromptPay QR · Paid" : receipt.orders.length > 0 && receipt.orders.every(orderIsPaid) ? "Room folio · Paid" : "Room folio";
   const folioFood = moneyRound((folioPriced ?? []).reduce((sum, row) => sum + row.food, 0));
   const folioVat = moneyRound((folioPriced ?? []).reduce((sum, row) => sum + row.vat, 0));
   const folioPercent = folioPriced?.length && folioPriced.every((row) => row.percent === folioPriced[0].percent) ? folioPriced[0].percent : 0;
@@ -463,23 +482,28 @@ export function ReceiptPreview({ receipt, restaurantName, restaurantLogoUrl, onC
     if (restaurantLogoUrl) {
       try { logoImage = await pngFromImage(mediaSrc(restaurantLogoUrl), 360); } catch { logoImage = undefined; }
     }
-    let signaturePng: string | undefined;
-    if (showSignature && signatureImage) {
-      try { signaturePng = await pngFromImage(signatureImage, 520); } catch { signaturePng = undefined; }
-    }
     const lines: SlipRow[] = [];
+    const signRow = async (sign: GuestSign | null): Promise<SlipRow | null> => {
+      if ((!checkout && !showSignature) || !sign) return null;
+      try { return { left: "", signatureName: sign.name, signatureImage: await pngFromImage(sign.data, 520) }; }
+      catch { return { left: "", signatureName: sign.name }; }
+    };
+    const pushSigns = async (signs: GuestSign[]) => {
+      for (const sign of signs) {
+        const signed = await signRow(sign);
+        if (signed) lines.push(signed);
+      }
+    };
     if (folioGroups) {
       for (const group of folioGroups) {
-        const food = moneyRound(group.rows.reduce((sum, row) => sum + row.food, 0));
-        const only = group.rows.length === 1 ? group.rows[0] : null;
-        const heading = group.title || (only?.charge.billNumber ? `Bill ${only.charge.billNumber} · ${only.charge.description}` : only?.charge.description || "Restaurant order");
-        lines.push({ left: clip(heading, 160), right: clip(money(food), 40) });
-        if (only && !only.order && !only.charge.lines?.length) {
-          lines.push({ left: clip(`  ${only.charge.quantity} × ${money(only.charge.unitPrice)}`, 160) });
-          continue;
-        }
-        for (const { charge, order } of group.rows) {
-          if (charge.lines?.length) {
+        if (group.title && group.rows.length > 1) lines.push({ left: clip(group.title, 160) });
+        for (const { charge, order, food } of group.rows) {
+          const paid = Boolean(charge.settledAt) || (order ? orderIsPaid(order) : false);
+          const title = order ? `Order #${orderCode(order)} · ${orderPaymentText(order)}` : charge.billNumber ? `Bill ${charge.billNumber}` : charge.description;
+          lines.push({ left: clip(title, 160), right: clip(money(food), 40) });
+          if (paid) lines.push({ left: "PAID" });
+          if (!order && !charge.lines?.length) lines.push({ left: clip(`  ${charge.quantity} × ${money(charge.unitPrice)}`, 160) });
+          else if (charge.lines?.length) {
             for (const line of groupedChargeLines((charge.lines ?? []).filter((line) => !line.removedAt))) lines.push({ left: clip(`  ${line.quantity}× ${line.name}`, 160), right: clip(money(line.amount), 40), note: line.detail ? clip(line.detail, 240) : undefined });
           } else if (order) {
             for (const line of order.items.filter((line) => !line.removedAt)) {
@@ -488,43 +512,42 @@ export function ReceiptPreview({ receipt, restaurantName, restaurantLogoUrl, onC
               lines.push({ left: clip(`  ${countOf(line.quantity)}× ${line.menuItem?.name || "Item"}${extras ? ` · ${extras}` : ""}`, 160), right: clip(money(line.subtotal ?? Number(line.unitPrice ?? line.menuItem.price) * countOf(line.quantity)), 40), note: mods ? clip(mods, 240) : undefined });
             }
           }
+          await pushSigns(checkout ? chargeSigns(charge, order) : [chargeSign(charge, order)].flatMap((sign) => sign ? [sign] : []));
         }
       }
     } else {
       for (const order of receipt.orders) {
-        lines.push({ left: clip(`Order #${orderCode(order)}`, 160), right: order.waiter?.name ? clip(order.waiter.name, 40) : undefined });
+        lines.push({ left: clip(`Order #${orderCode(order)} · ${orderPaymentText(order)}`, 160), right: order.waiter?.name ? clip(order.waiter.name, 40) : undefined });
+        if (orderIsPaid(order)) lines.push({ left: "PAID" });
         for (const line of order.items.filter((line) => !line.removedAt)) {
           const extras = [line.addExtras, line.removeIngredients ? `No ${line.removeIngredients}` : ""].filter(Boolean).join(" · ");
           const mods = line.modifierSelections?.map((selection) => `${selection.groupName}: ${selection.options.map((option) => option.name).join(", ")}`).join(" · ");
           const kitchen = [line.removeIngredients && `No: ${line.removeIngredients}`, line.addExtras && `Extra: ${line.addExtras}`, line.selectedAllergens?.length && `Allergy: ${line.selectedAllergens.join(", ")}`, line.specialNotes].filter(Boolean).join(" · ");
           lines.push({ left: clip(`  ${countOf(line.quantity)}× ${line.menuItem?.name || "Item"}${extras ? ` · ${extras}` : ""}`, 160), right: clip(money(line.subtotal ?? Number(line.unitPrice ?? line.menuItem.price) * countOf(line.quantity)), 40), note: mods || kitchen ? clip([mods, kitchen].filter(Boolean).join(" · "), 240) : undefined });
         }
+        await pushSigns(checkout ? orderSigns(order) : orderSigns(order).slice(0, 1));
       }
     }
     const vatMoney = folioPriced ? folioVat : diningVat;
     const vatRate = vatRateText(folioPriced ? folioPercent : diningPercent);
     const vat = vatMoney > 0 ? { left: "VAT", right: vatRate || undefined } : undefined;
-    const payment = receipt.paymentMethod === "CASH" ? "Cash · Paid" : receipt.paymentMethod === "CARD" ? "Card · Paid" : receipt.paymentMethod === "PROMPTPAY" ? "PromptPay QR · Paid" : "Room folio";
+    const payment = paymentText;
     const rows: SlipRow[] = [{ left: "Payment", right: payment }];
     for (const room of receiptRooms) {
       rows.push({ left: "Room number", right: clip(String(room.roomNumber), 40) });
       rows.push({ left: "Guest name", right: clip((room.guestNames?.length ? room.guestNames : [room.guestName]).filter(Boolean).join(" and ") || "—", 80) });
     }
-    const signedBy = shownSigns[0]?.name ?? "Guest";
     const orderId = receipt.orders.find((order) => order.id && /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(order.id))?.id;
     return {
-      title: showSignature ? "Room charge authorization" : "Restaurant receipt",
+      title: showSignature ? "Room charge authorization" : receipt.receiptKind === "STAY_CHECKOUT" ? "Room tab settlement receipt" : "Restaurant receipt",
       restaurantName: clip(restaurantName, 80),
       location: clip(receipt.locationLabel ?? receipt.tableNumber ?? "", 120) || undefined,
       printedAt: clip(new Date(receipt.checkedOutAt).toLocaleString(), 80),
-      lines: lines.slice(0, 200),
+      lines: lines.slice(0, 400),
       vat,
       total: clip(money(receiptTotal), 40),
       rows,
-      signatureLabel: signaturePng ? "Guest signature" : undefined,
-      signatureName: signaturePng ? clip(signedBy, 80) : undefined,
-      signatureNote: signaturePng ? "I authorize these restaurant charges to be added to my room folio." : undefined,
-      signatureImage: signaturePng,
+      signatureNote: showSignature && lines.some((line) => line.signatureImage || line.signatureName) ? "I authorize these restaurant charges to be added to my room folio." : undefined,
       logoImage,
       footer: clip(thankYouPhrase, 160),
       orderId,
@@ -570,7 +593,7 @@ export function ReceiptPreview({ receipt, restaurantName, restaurantLogoUrl, onC
         <div className="relative z-10">
         <header className="relative mb-6 text-center">
           {restaurantLogoUrl && <img src={mediaSrc(restaurantLogoUrl)} alt="" className="receipt-logo mx-auto mb-3 h-14 max-w-36 rounded-xl border border-pink-100 bg-white p-1.5 object-contain shadow-sm" />}
-          <p className="text-[9px] font-bold uppercase tracking-[.22em] text-[#d80c7c]">{showSignature ? "Room charge authorization" : isFolio ? "Restaurant receipt · Guest copy" : "Restaurant receipt"}</p>
+          <p className="text-[9px] font-bold uppercase tracking-[.22em] text-[#d80c7c]">{showSignature ? "Room charge authorization" : receipt.receiptKind === "STAY_CHECKOUT" ? "Room tab settlement receipt" : isFolio ? "Restaurant receipt · Guest copy" : "Restaurant receipt"}</p>
           <h1 className="mt-1 font-display text-xl font-extrabold tracking-tight text-slate-900">{restaurantName}</h1>
           <div className="mx-auto mt-4 inline-flex items-center gap-2 rounded-full bg-pink-100 px-3 py-1 text-[11px] font-bold text-[#b90b6b]"><span className="h-1.5 w-1.5 rounded-full bg-[#f71591]" />{receipt.locationLabel ?? receipt.tableNumber}</div>
           <p className="mt-2 text-[10px] text-slate-500">{new Date(receipt.checkedOutAt).toLocaleString()}</p>
@@ -578,20 +601,26 @@ export function ReceiptPreview({ receipt, restaurantName, restaurantLogoUrl, onC
         <div className="relative border-y border-dashed border-pink-300 py-3">
           {folioGroups ? folioGroups.map((group) => <div key={group.key} className="mb-4 border-b border-dashed border-pink-200 pb-3 last:mb-0 last:border-b-0 last:pb-0">
             {(() => {
-              const signs: GuestSign[] = [];
-              for (const row of group.rows) rememberSign(signs, chargeSign(row.charge, row.order));
               const food = moneyRound(group.rows.reduce((sum, row) => sum + row.food, 0));
               const only = group.rows.length === 1 ? group.rows[0] : null;
               const heading = group.title || (only?.charge.billNumber ? `Bill ${only.charge.billNumber} · ${only.charge.description}` : only?.charge.description || "Restaurant order");
-              const plain = Boolean(only && !only.order && !only.charge.lines?.length);
               return <>
                 <div className="flex justify-between gap-3 py-1"><span className="font-semibold">{heading}</span><span className="shrink-0 font-semibold tabular-nums">{money(food)}</span></div>
-                {plain && only ? <p className="ml-3 text-[10px] text-slate-500">{only.charge.quantity} × {money(only.charge.unitPrice)}</p> : group.rows.map(({ charge, order }) => charge.lines?.length ? groupedChargeLines((charge.lines ?? []).filter((line) => !line.removedAt)).map((line, index) => <div key={`${charge.id}-${index}`} className="ml-3 py-0.5 text-[10px]"><div className="flex justify-between gap-3"><span>{line.quantity}× {line.name}</span><span className="shrink-0 tabular-nums">{money(line.amount)}</span></div>{line.detail && <p className="ml-4 mt-0.5 text-slate-500">{line.detail}</p>}</div>) : order ? order.items.filter((line) => !line.removedAt).map((line, index) => <div key={line.id ?? `${order.id}-${index}`} className="ml-3 py-0.5 text-[10px]"><div className="flex justify-between gap-3"><span>{countOf(line.quantity)}× {line.menuItem?.name || "Item"}{line.addExtras ? ` · ${line.addExtras}` : ""}{line.removeIngredients ? ` · No ${line.removeIngredients}` : ""}</span><span className="shrink-0 tabular-nums">{money(line.subtotal ?? Number(line.unitPrice ?? line.menuItem.price) * countOf(line.quantity))}</span></div>{line.modifierSelections?.map((selection) => <p key={selection.groupId} className="ml-4 mt-0.5 text-slate-500">{selection.groupName}: {selection.options.map((option) => option.name).join(", ")}</p>)}</div>) : null)}
-                {signs.map((sign) => <SignMark key={sign.data} sign={sign} />)}
+                {group.rows.map(({ charge, order }) => {
+                  const paid = Boolean(charge.settledAt) || (order ? orderIsPaid(order) : false);
+                  const signs = checkout ? chargeSigns(charge, order) : [chargeSign(charge, order)].flatMap((sign) => sign ? [sign] : []);
+                  const plain = !order && !charge.lines?.length;
+                  return <div key={charge.id} className="relative min-h-10 overflow-hidden">
+                    {paid && <PaidStamp />}
+                    {order && <div className="ml-3 mt-1 flex items-center justify-between gap-2 text-[10px]"><span className="font-mono text-slate-500">Order #{orderCode(order)}</span><span className={`rounded-full px-2 py-0.5 font-bold ${orderIsPaid(order) ? "bg-emerald-50 text-emerald-700" : "bg-amber-50 text-amber-700"}`}>{orderPaymentText(order)}</span></div>}
+                    {plain ? <p className="ml-3 text-[10px] text-slate-500">{charge.quantity} × {money(charge.unitPrice)}</p> : charge.lines?.length ? groupedChargeLines((charge.lines ?? []).filter((line) => !line.removedAt)).map((line, index) => <div key={`${charge.id}-${index}`} className="ml-3 py-0.5 text-[10px]"><div className="flex justify-between gap-3"><span>{line.quantity}× {line.name}</span><span className="shrink-0 tabular-nums">{money(line.amount)}</span></div>{line.detail && <p className="ml-4 mt-0.5 text-slate-500">{line.detail}</p>}</div>) : order ? order.items.filter((line) => !line.removedAt).map((line, index) => <div key={line.id ?? `${order.id}-${index}`} className="ml-3 py-0.5 text-[10px]"><div className="flex justify-between gap-3"><span>{countOf(line.quantity)}× {line.menuItem?.name || "Item"}{line.addExtras ? ` · ${line.addExtras}` : ""}{line.removeIngredients ? ` · No ${line.removeIngredients}` : ""}</span><span className="shrink-0 tabular-nums">{money(line.subtotal ?? Number(line.unitPrice ?? line.menuItem.price) * countOf(line.quantity))}</span></div>{line.modifierSelections?.map((selection) => <p key={selection.groupId} className="ml-4 mt-0.5 text-slate-500">{selection.groupName}: {selection.options.map((option) => option.name).join(", ")}</p>)}</div>) : null}
+                    {signs.map((sign) => <SignMark key={sign.data} sign={sign} />)}
+                  </div>;
+                })}
               </>;
             })()}
-          </div>) : <>{receipt.orders.map((order) => <div key={order.id} className="receipt-item mb-3 last:mb-0">
-            <div className="mb-2 flex justify-between gap-2 text-[10px] font-bold text-slate-500"><span className="font-mono uppercase tracking-wide">Order #{orderCode(order)}</span><span>{order.waiter?.name ?? ""}</span></div>
+          </div>) : <>{receipt.orders.map((order) => <div key={order.id} className="receipt-item relative mb-3 min-h-12 overflow-hidden last:mb-0">{orderIsPaid(order) && <PaidStamp />}
+            <div className="mb-2 flex justify-between gap-2 text-[10px] font-bold text-slate-500"><span className="flex items-center gap-2"><span className="font-mono uppercase tracking-wide">Order #{orderCode(order)}</span><span className={`rounded-full px-2 py-0.5 ${orderIsPaid(order) ? "bg-emerald-50 text-emerald-700" : "bg-amber-50 text-amber-700"}`}>{orderPaymentText(order)}</span></span><span>{order.waiter?.name ?? ""}</span></div>
             {order.items.filter((line) => !line.removedAt).map((line, index) => <div key={line.id ?? `${order.id}-${index}`} className="mb-1">
               <div className="flex justify-between gap-3 py-1"><span className="font-semibold"><span className="mr-1 text-[#d80c7c]">{countOf(line.quantity)}×</span>{line.menuItem?.name || "Item"}</span><span className="shrink-0 font-semibold tabular-nums">{money(line.subtotal ?? Number(line.unitPrice ?? line.menuItem.price) * countOf(line.quantity))}</span></div>
               {line.modifierSelections?.map((selection) => <p key={selection.groupId} className="ml-5 text-[10px] leading-4 text-slate-500">{selection.groupName}: {selection.options.map((option) => option.name).join(", ")}</p>)}
@@ -603,7 +632,7 @@ export function ReceiptPreview({ receipt, restaurantName, restaurantLogoUrl, onC
         <div className="relative space-y-2 border-b border-dashed border-pink-300 py-4">
           {(folioPriced ? folioVat : diningVat) > 0 && <div className="flex justify-between gap-2 px-1 text-[11px] text-slate-500"><span>VAT</span><span className="tabular-nums">{vatRateText(folioPriced ? folioPercent : diningPercent)}</span></div>}
           <div className="flex justify-between gap-2 rounded-xl bg-pink-100/80 px-3 py-2.5 font-display text-sm font-extrabold text-slate-900"><span>Total</span><span className="tabular-nums">{money(receiptTotal)}</span></div>
-          <div className="flex justify-between gap-2 px-1 pt-1"><span className="text-slate-500">Payment</span><span className="font-bold text-[#b90b6b]">{receipt.paymentMethod === "CASH" ? "Cash · Paid" : receipt.paymentMethod === "CARD" ? "Card · Paid" : receipt.paymentMethod === "PROMPTPAY" ? "PromptPay QR · Paid" : "Room folio"}</span></div>
+          <div className="flex justify-between gap-2 px-1 pt-1"><span className="text-slate-500">Payment</span><span className="font-bold text-[#b90b6b]">{paymentText}</span></div>
           {receiptRooms.map((room, index) => <div key={`${room.roomNumber}-${index}`} className="space-y-1"><div className="flex justify-between gap-2 px-1"><span className="text-slate-500">Room number</span><span className="text-right font-semibold">{room.roomNumber}</span></div><div className="flex justify-between gap-2 px-1"><span className="shrink-0 text-slate-500">Guest name</span><span className="text-right font-semibold">{(room.guestNames?.length ? room.guestNames : [room.guestName]).filter(Boolean).join(" and ") || "—"}</span></div></div>)}
         </div>
         {showSignature && <p className="relative mt-4 text-center text-[10px] leading-4 text-slate-500">I authorize these restaurant charges to be added to my room folio.</p>}

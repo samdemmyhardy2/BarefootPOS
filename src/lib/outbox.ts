@@ -35,8 +35,24 @@ function read(): OutboxItem[] {
   }
 }
 
+/** Copies the app can load again from the server; cleared first when the device's storage is full. */
+const REBUILDABLE = ["restaurant-orders-cache", "restaurant-menu-cache"];
+
+class StorageFullError extends Error {}
+
 function write(items: OutboxItem[]) {
-  localStorage.setItem(STORAGE_KEY, JSON.stringify(items));
+  const value = JSON.stringify(items);
+  try {
+    localStorage.setItem(STORAGE_KEY, value);
+  } catch {
+    // Browser storage holds about 5 MB; a signed bill carries a signature image.
+    for (const key of REBUILDABLE) localStorage.removeItem(key);
+    try {
+      localStorage.setItem(STORAGE_KEY, value);
+    } catch {
+      throw new StorageFullError("This device's storage is full.");
+    }
+  }
   window.dispatchEvent(new Event(CHANGE_EVENT));
 }
 
@@ -87,7 +103,8 @@ async function send(item: OutboxItem) {
     : method === "patch"
       ? await api.patch(item.url, payload)
       : await api.post(item.url, payload);
-  write(read().filter((entry) => entry.id !== item.id));
+  const items = read();
+  if (items.some((entry) => entry.id === item.id)) write(items.filter((entry) => entry.id !== item.id));
   return data;
 }
 
@@ -108,14 +125,20 @@ export async function postOnce<T>(entry: { scope: string; method?: OutboxItem["m
     status: "pending",
     dedupeKey: entry.dedupeKey,
   };
-  remember(item);
+  try {
+    remember(item);
+  } catch (error) {
+    if (!(error instanceof StorageFullError)) throw error;
+    // Without a copy on the device this cannot wait for the connection, but it can still be sent now.
+    if (offlineNow()) throw new Error("This device's storage is full, so this can't be saved until the connection returns. Connect to the network and try again.");
+  }
   if (offlineNow()) throw new SavedLocallyError(item.id);
   try {
     return await send(item) as T;
   } catch (error) {
     if (isNetwork(error)) throw new SavedLocallyError(item.id);
     const status = axios.isAxiosError(error) ? error.response?.status ?? 0 : 0;
-    if (status >= 400 && status < 500) write(read().filter((entry) => entry.id !== item.id));
+    if (status >= 400 && status < 500 && read().some((entry) => entry.id === item.id)) write(read().filter((entry) => entry.id !== item.id));
     throw error;
   }
 }

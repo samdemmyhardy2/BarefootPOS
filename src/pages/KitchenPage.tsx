@@ -16,6 +16,7 @@ import {
   Flame,
   Maximize2,
   Menu,
+  Undo2,
   MessageCircle,
   Minimize2,
   UtensilsCrossed,
@@ -28,7 +29,7 @@ import {
   Panel,
 } from "../components/ui";
 
-import { playOrderAlert, useOrderStore } from "../stores/orderStore";
+import { enableOrderAlerts, playOrderAlert, useOrderStore } from "../stores/orderStore";
 import { useUiStore } from "../stores/uiStore";
 import { api, errorMessage } from "../lib/api";
 import { postOnce, SavedLocallyError } from "../lib/outbox";
@@ -414,14 +415,25 @@ export function KitchenPage({
     const ids = new Set(openOrders.flatMap((order) => {
       if (order.status === "COMPLETED" || order.status === "CANCELLED") return [];
       const tickets = (order.prepTickets ?? []).filter((ticket) => ticket.station === "KITCHEN" && (ticket.status === "PENDING" || ticket.status === "PREPARING"));
-      if (tickets.length) return tickets.map((ticket) => ticket.id);
-      return ["PENDING", "PREPARING"].includes(order.status) ? [order.id] : [];
+      if (tickets.length) return tickets.map((ticket) => `${ticket.id}:${ticket.createdAt}:${ticket.items?.length ?? 0}`);
+      return ["PENDING", "PREPARING"].includes(order.status) ? [`${order.id}:${order.updatedAt}:${order.items.filter((item) => !item.removedAt).length}`] : [];
     }));
     const seen = seenKitchenTickets.current;
     seenKitchenTickets.current = ids;
     if (!seen) return;
     if ([...ids].some((id) => !seen.has(id))) void playOrderAlert("new");
   }, [openLive, openOrders, standalone, station]);
+
+  useEffect(() => {
+    if (!standalone || station !== "KITCHEN") return;
+    const resume = () => { void enableOrderAlerts(); };
+    document.addEventListener("visibilitychange", resume);
+    window.addEventListener("focus", resume);
+    return () => {
+      document.removeEventListener("visibilitychange", resume);
+      window.removeEventListener("focus", resume);
+    };
+  }, [standalone, station]);
 
   useEffect(() => {
     if (!standalone) return;
@@ -647,6 +659,26 @@ export function KitchenPage({
     } catch (e) {
       if (e instanceof SavedLocallyError) notify(e.message);
       else setError(errorMessage(e));
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const undoLastTap = async () => {
+    setBusy("undo");
+    setError("");
+    try {
+      const { data } = await api.patch<{ order: Order; dish: string }>("/orders/kitchen/undo");
+      upsertOrder(data.order);
+      if (standalone) {
+        setOpenOrders((current) => {
+          const exists = current.some((order) => order.id === data.order.id);
+          return exists ? current.map((order) => order.id === data.order.id ? data.order : order) : [data.order, ...current];
+        });
+      }
+      notify(`Brought back ${data.dish}.`);
+    } catch (e) {
+      setError(errorMessage(e));
     } finally {
       setBusy(null);
     }
@@ -929,6 +961,15 @@ export function KitchenPage({
         action={
           station === "KITCHEN" ? (
             <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                disabled={busy === "undo"}
+                onClick={() => void undoLastTap()}
+                className="inline-flex h-10 items-center gap-2 rounded-xl border border-line bg-white px-3.5 text-xs font-bold text-ink disabled:opacity-50"
+              >
+                <Undo2 size={14} />
+                {busy === "undo" ? "Undoing…" : "Undo"}
+              </button>
               <button
                 type="button"
                 onClick={() => setSidebarOpen(true)}

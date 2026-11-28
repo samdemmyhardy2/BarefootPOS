@@ -8,7 +8,7 @@ export type SendTo = PrepStation;
 export type RoomStatus = "AVAILABLE" | "OCCUPIED" | "MAINTENANCE" | "ARCHIVED";
 export type OrderPaymentMethod = "CASH" | "CARD" | "PROMPTPAY" | "ROOM_CHECKOUT";
 export type OrderPaymentStatus = "UNPAID" | "PAID" | "ROOM_FOLIO";
-export type RoomPaymentMethod = "CASH" | "CARD";
+export type RoomPaymentMethod = "CASH" | "CARD" | "PROMPTPAY";
 export type RoomChargeKind = "ROOM_FEE" | "WATER" | "FOOD" | "RESTAURANT_ORDER" | "OTHER";
 export type TaskStatus = "TODO" | "IN_PROGRESS" | "COMPLETED";
 
@@ -261,6 +261,7 @@ export interface OrderLine {
   selectedAllergens?: string[];
   modifierSelections?: ModifierSelectionSnapshot[];
   specialNotes?: string | null;
+  orderedAt?: string | null;
   kitchenFlag?: boolean;
   removedAt?: string | null;
   removalReason?: string | null;

@@ -340,15 +340,19 @@ export function SettleTableDialog({
   const roomChoices = (query: string, selectedId: string) => {
     const q = query.trim().toLowerCase();
     const text = (stay: Stay) => `${stay.room.roomNumber} ${guestNames(stay).join(" ")}`.toLowerCase();
-    if (q) return stays.filter((stay) => text(stay).includes(q));
-    const assigned = stays.filter((stay) => assignedStayIds.includes(stay.id));
-    const visible = assigned.length ? [...assigned] : [...stays];
+    const ranked = [...stays].sort((left, right) => {
+      const leftAssigned = assignedStayIds.includes(left.id) ? 0 : 1;
+      const rightAssigned = assignedStayIds.includes(right.id) ? 0 : 1;
+      if (leftAssigned !== rightAssigned) return leftAssigned - rightAssigned;
+      return String(left.room.roomNumber).localeCompare(String(right.room.roomNumber), undefined, { numeric: true });
+    });
+    const matched = q ? ranked.filter((stay) => text(stay).includes(q)) : ranked;
     const selected = stays.find((stay) => stay.id === selectedId);
-    if (selected && !visible.some((stay) => stay.id === selected.id)) visible.unshift(selected);
-    return visible;
+    if (selected && !matched.some((stay) => stay.id === selected.id)) return [selected, ...matched];
+    return matched;
   };
 
-  const payCard = (key: string, amount: number, onTake: () => void, onUnsigned: () => void, mode: "ROOM_CHECKOUT" | "NOW", setMode: (mode: "ROOM_CHECKOUT" | "NOW") => void, method: Exclude<PayMethod, "ROOM_CHECKOUT">, setMethod: (method: Exclude<PayMethod, "ROOM_CHECKOUT">) => void, stayId: string, setStayId: (id: string) => void, hideUnsigned = false) => {
+  const payCard = (key: string, amount: number, onTake: () => void, onUnsigned: () => void, mode: "ROOM_CHECKOUT" | "NOW", setMode: (mode: "ROOM_CHECKOUT" | "NOW") => void, method: Exclude<PayMethod, "ROOM_CHECKOUT">, setMethod: (method: Exclude<PayMethod, "ROOM_CHECKOUT">) => void, stayId: string, setStayId: (id: string) => void) => {
     const stay = stays.find((entry) => entry.id === stayId);
     const query = roomQuery[key] ?? "";
     const choices = roomChoices(query, stayId);
@@ -359,7 +363,8 @@ export function SettleTableDialog({
       </div>
       {mode === "ROOM_CHECKOUT" ? <div className="mt-3">
         <p className="text-[11px] font-semibold text-ink">Which room?</p>
-        <div className="mt-2 space-y-1.5">
+        <input value={query} onChange={(event) => setRoomQuery((current) => ({ ...current, [key]: event.target.value }))} placeholder="Search rooms" className="mt-2 h-9 w-full rounded-lg border border-[#eadfe6] px-2.5 text-[12px] outline-none placeholder:text-[#b0b4bb]" />
+        <div className="mt-2 max-h-52 space-y-1.5 overflow-y-auto">
           {choices.map((choice) => {
             const selected = stayId === choice.id;
             return <button key={choice.id} type="button" aria-pressed={selected} onClick={() => setStayId(choice.id)} className={`flex w-full items-center gap-2 rounded-lg border px-2.5 py-2 text-left text-[12px] ${selected ? "border-[#f2168d] bg-[#fff5fa]" : "border-[#eadfe6]"}`}>
@@ -367,11 +372,7 @@ export function SettleTableDialog({
               <span className="min-w-0 truncate">Room {choice.room.roomNumber} <span className="text-muted">{guestNames(choice).join(" and ")}</span></span>
             </button>;
           })}
-          <label className="flex items-center gap-2 rounded-lg border border-[#eadfe6] px-2.5 py-2 text-[12px]">
-            <span className="grid h-3.5 w-3.5 shrink-0 place-items-center rounded-full border border-[#d9c3cf]" />
-            <span className="shrink-0 text-muted">Another room</span>
-            <input value={query} onChange={(event) => setRoomQuery((current) => ({ ...current, [key]: event.target.value }))} placeholder="Search all rooms" className="min-w-0 flex-1 bg-transparent text-[12px] outline-none placeholder:text-[#b0b4bb]" />
-          </label>
+          {!choices.length && <p className="px-1 py-2 text-[11px] text-muted">No checked-in room matches.</p>}
         </div>
         {stay?.cashOnly && <p className="mt-2 text-[11px] font-semibold text-[#a64728]">Cash only. Pay now.</p>}
       </div> : <div className="mt-3">
@@ -383,7 +384,7 @@ export function SettleTableDialog({
       <button type="button" disabled={busy || (mode === "ROOM_CHECKOUT" && (!stay || stay.cashOnly))} onClick={() => { if (mode !== "ROOM_CHECKOUT" && method === "CASH") { setTendered(""); setCashFor({ amount, confirm: onTake }); return; } onTake(); }} className="mt-3 h-11 w-full rounded-xl bg-[#f2168d] text-[13px] font-bold text-white disabled:cursor-not-allowed disabled:opacity-40">
         {mode !== "ROOM_CHECKOUT" && method === "CASH" ? "Enter cash received" : payPhrase(mode === "ROOM_CHECKOUT" ? "ROOM_CHECKOUT" : method, amount, stay?.room.roomNumber)}
       </button>
-      {mode === "ROOM_CHECKOUT" && !hideUnsigned && <button type="button" disabled={busy || !stay || stay.cashOnly} onClick={onUnsigned} className="mt-2 h-11 w-full rounded-xl border border-[#f2168d] text-[13px] font-bold text-[#f2168d] disabled:cursor-not-allowed disabled:opacity-40">Unsigned</button>}
+      {mode === "ROOM_CHECKOUT" && <button type="button" disabled={busy || !stay || stay.cashOnly} onClick={onUnsigned} className="mt-2 h-11 w-full rounded-xl border border-[#f2168d] text-[13px] font-bold text-[#f2168d] disabled:cursor-not-allowed disabled:opacity-40">Unsigned</button>}
     </>;
   };
 
@@ -452,7 +453,7 @@ export function SettleTableDialog({
             <div className="mt-3 space-y-1 border-b border-[#f3e7ed] pb-3">
               {groupUnits(units).map((line) => <div key={`${line.name}-${line.detail ?? ""}`} className="flex justify-between gap-2 text-[12px]"><span className="min-w-0">{line.quantity > 1 ? `${line.quantity} × ` : ""}{line.name}</span><span className="shrink-0 text-[#5c6370]">{money(line.amount)}</span></div>)}
             </div>
-            <div className="pt-3">{payCard("whole", charge(units), () => void settleWhole(), () => void settleWhole(undefined, true), wholeMode, setWholeMode, wholeMethod, setWholeMethod, wholeStayId, setWholeStayId, assignedStayIds.length === 1 && wholeStayId === assignedStayIds[0])}</div>
+            <div className="pt-3">{payCard("whole", charge(units), () => void settleWhole(), () => void settleWhole(undefined, true), wholeMode, setWholeMode, wholeMethod, setWholeMethod, wholeStayId, setWholeStayId)}</div>
           </article>
           <button type="button" onClick={() => openSplit("whole")} className="flex min-h-48 flex-col items-center justify-center rounded-xl border border-dashed border-[#f3b6d4] bg-[#fffafc] px-6 text-center">
             <span className="grid h-10 w-10 place-items-center rounded-full bg-[#ffe4f2] text-[#f2168d]"><Split size={18} /></span>
@@ -485,8 +486,9 @@ export function SettleTableDialog({
     </section>
     {cashFor && <CashRegister amount={cashFor.amount} tendered={tendered} setTendered={setTendered} busy={busy} note={vatPercent > 0 ? "VAT included" : undefined} onClose={() => setCashFor(null)} onConfirm={() => { const confirm = cashFor.confirm; setCashFor(null); confirm(); }} />}
     {signFor && <div className="fixed inset-0 z-[100] flex items-center justify-center bg-ink/45 p-4" onMouseDown={(event) => { if (event.target === event.currentTarget) setSignFor(null); }}>
-      <section role="dialog" aria-modal="true" aria-label="Sign for the room tab" className="w-full max-w-lg rounded-2xl border border-line bg-white p-5 shadow-float">
+      <section role="dialog" aria-modal="true" aria-label="Sign for the room tab" className="max-h-[90vh] w-full max-w-lg overflow-y-auto rounded-2xl border border-line bg-white p-5 shadow-float">
         <header className="flex items-start justify-between gap-3"><div><h2 className="font-display text-lg font-bold">Sign for Room {stays.find((stay) => stay.id === signFor.stayId)?.room.roomNumber}</h2><p className="mt-1 text-[11px] text-muted">{signName || "The guest"}, please sign to add {money(signFor.amount)} to the room’s tab.</p></div><button type="button" onClick={() => setSignFor(null)} aria-label="Close signature" className="grid h-8 w-8 place-items-center rounded-lg text-muted hover:bg-canvas"><X size={16} /></button></header>
+        <div className="mt-3 max-h-48 space-y-1 overflow-y-auto rounded-lg border border-line bg-[#fffafb] px-3 py-2">{groupLines(signFor.lines).map((line) => <div key={`${line.name}-${line.detail ?? ""}`} className="flex justify-between gap-2 text-[12px]"><span className="min-w-0">{line.quantity > 1 ? `${line.quantity} × ` : ""}{line.name}{line.detail ? ` · ${line.detail}` : ""}</span><span className="shrink-0 text-muted">{money(line.amount)}</span></div>)}</div>
         <label className="mt-4 block text-[10px] font-semibold text-muted">Guest signing<input value={signName} onChange={(event) => setSignName(event.target.value)} className="mt-1 h-9 w-full rounded-lg border border-line px-3 text-xs text-ink outline-none focus:border-[#ed168c]" /></label>
         <canvas ref={canvasRef} width={900} height={220} onPointerDown={(event) => { const canvas = canvasRef.current; const at = point(event); if (!canvas || !at) return; canvas.setPointerCapture(event.pointerId); const ctx = canvas.getContext("2d"); if (!ctx) return; ctx.beginPath(); ctx.moveTo(at.x, at.y); ctx.lineWidth = 3; ctx.lineCap = "round"; ctx.strokeStyle = "#30242b"; setDrawing(true); }} onPointerMove={(event) => { if (!drawing) return; const canvas = canvasRef.current; const at = point(event); const ctx = canvas?.getContext("2d"); if (!canvas || !at || !ctx) return; ctx.lineTo(at.x, at.y); ctx.stroke(); setSignData(canvas.toDataURL("image/png")); }} onPointerUp={() => setDrawing(false)} onPointerCancel={() => setDrawing(false)} className="mt-3 h-40 w-full touch-none rounded-lg border border-line bg-[#fffafb]" aria-label="Sign here" />
         <div className="mt-4 flex gap-2"><button type="button" onClick={() => { const canvas = canvasRef.current; canvas?.getContext("2d")?.clearRect(0, 0, canvas.width, canvas.height); setSignData(""); }} className="h-10 flex-1 rounded-lg border border-line text-xs font-bold">Clear</button><button type="button" disabled={busy || !signName.trim() || !signData} onClick={() => { const signature = { name: signName.trim(), data: signData }; if (signFor.billId) { const bill = openBills.find((entry) => entry.id === signFor.billId); if (bill) void settleBill(bill, signature); } else void settleWhole(signature); }} className="h-10 flex-1 rounded-lg bg-[#ed168c] text-xs font-bold text-white disabled:opacity-40">{busy ? "Saving…" : "Confirm and add to tab"}</button></div>

@@ -61,6 +61,17 @@ type CartLine = {
   kitchenFlag?: boolean;
   unitPrice?: number;
 };
+function orderedAgo(value?: string | null) {
+  if (!value) return "";
+  const then = new Date(value).getTime();
+  if (!Number.isFinite(then)) return "";
+  const minutes = Math.max(0, Math.floor((Date.now() - then) / 60000));
+  if (minutes < 1) return "just now";
+  if (minutes < 60) return `${minutes}m ago`;
+  const hours = Math.floor(minutes / 60);
+  if (hours < 24) return `${hours}h ago`;
+  return `${Math.floor(hours / 24)}d ago`;
+}
 function DishCommentButton({ flagged, label, onClick }: { flagged: boolean; label: string; onClick: () => void }) {
   return <button type="button" aria-pressed={flagged} aria-label={flagged ? `Clear the kitchen mark on ${label}` : `Mark ${label} for the kitchen`} onClick={(event) => { event.stopPropagation(); onClick(); }} className={`grid h-7 w-7 shrink-0 place-items-center rounded-full ${flagged ? "bg-[#ed168c] text-white" : "text-[#c9a3b6] hover:bg-[#fff1f8] hover:text-[#ed168c]"}`}><MessageCircle size={14} /></button>;
 }
@@ -189,18 +200,8 @@ function sortCategories(section: MenuSection, list: Category[]) {
   });
 }
 type ActiveRoomStay = { id: string; primaryGuestName: string; cashOnly?: boolean; occupants: { id: string; name: string }[]; room: { roomNumber: string | number }; expectedCheckoutAt?: string | null };
-const BANGKOK_OFFSET_MS = 7 * 60 * 60 * 1000;
-function bangkokDayStart(now = Date.now()) {
-  const shifted = new Date(now + BANGKOK_OFFSET_MS);
-  return Date.UTC(shifted.getUTCFullYear(), shifted.getUTCMonth(), shifted.getUTCDate()) - BANGKOK_OFFSET_MS;
-}
-function checkedInNow(stays: ActiveRoomStay[], now = Date.now()) {
-  const start = bangkokDayStart(now);
-  return stays.filter((stay) => {
-    if (!stay.expectedCheckoutAt) return true;
-    const end = new Date(stay.expectedCheckoutAt).getTime();
-    return Number.isNaN(end) || end >= start;
-  });
+function checkedInNow(stays: ActiveRoomStay[]) {
+  return stays;
 }
 const ORDER_DESK_KEY = "restaurant-order-desk";
 function readOrderDesk(): { categories: Category[]; tables: DiningTable[]; stays: ActiveRoomStay[] } | null {
@@ -873,6 +874,19 @@ export function NewOrderPage() {
       setAddingSplit(false);
     }
   };
+  const moveDish = async (itemId: string, splitId: string) => {
+    if (!tableId || addingSplit) return;
+    setAddingSplit(true);
+    setError("");
+    try {
+      const { data } = await api.post<{ table: DiningTable; orders: Order[] }>(`/tables/${tableId}/items/${itemId}/move`, { tableSplitId: splitId });
+      rememberSplit(data.table, data.orders);
+    } catch (cause) {
+      reportError(errorMessage(cause));
+    } finally {
+      setAddingSplit(false);
+    }
+  };
   const setSplitRoom = async (roomStayId: string | null) => {
     if (!tableId || !activeSplit) return;
     setSavingRoomAssignments(true);
@@ -1266,6 +1280,8 @@ export function NewOrderPage() {
                         {canClear && <DishCommentButton flagged={Boolean(line.kitchenFlag)} label={line.menuItem.name} onClick={() => void toggleSentFlag(order.id, line.id, Boolean(line.kitchenFlag))} />}
                       </div>
                       {detail && <p className={`mt-0.5 text-[11px] leading-4 text-[#8d939c] ${removed ? "line-through" : ""}`}>{detail}</p>}
+                      {!removed && <p className="mt-0.5 text-[10px] font-semibold text-[#8d939c]">{orderedAgo(line.orderedAt || order.createdAt)}</p>}
+                      {!removed && line.id && !line.id.startsWith("local-") && splits.length > 1 && <div className="mt-1 flex flex-wrap gap-1">{splits.filter((split) => split.id !== (order.tableSplitId || activeSplit?.id)).map((split) => <button key={split.id} type="button" disabled={addingSplit} onClick={() => void moveDish(line.id!, split.id)} className="h-6 rounded-full border border-[#f3c6db] px-2 text-[10px] font-bold text-[#d20b79] disabled:opacity-40">Move to {/^table\b/i.test(selectedTable?.tableNumber ?? "") ? "" : "Table "}{selectedTable?.tableNumber}{split.label}</button>)}</div>}
                       {removed && <p className="mt-0.5 text-[11px] leading-4 text-[#8d939c]">Removed · {line.removalReason || "No reason given"}</p>}
                     </div>
                     <span className={`shrink-0 text-[13px] font-semibold tabular-nums ${removed ? "line-through" : ""}`}>{money(removed ? Number(line.subtotal ?? 0) : amount)}</span>

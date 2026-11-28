@@ -22,6 +22,7 @@ import { useOrderStore } from "../stores/orderStore";
 import { useUiStore } from "../stores/uiStore";
 import { initials } from "../lib/types";
 import { OfflineBanner } from "../components/OfflineBanner";
+import { ServerSync } from "../components/ServerSync";
 import { OutboxBanner } from "../components/OutboxBanner";
 import { Toast } from "../components/Toast";
 import { observeUiTranslations } from "../lib/uiLocalization";
@@ -169,6 +170,7 @@ export function AppLayout() {
             </span>
             <span className={`h-2 w-2 shrink-0 rounded-full ${liveState === "live" ? "bg-emerald-500" : "bg-[#d7c2cb]"}`} />
           </Link>
+          {user?.role === "ADMIN" && <ServerSync />}
         </div>
         {user ? <Link to="/account" className="mt-3 flex items-center gap-3 rounded-2xl border border-line p-3 hover:bg-canvas">
           <div className="grid h-9 w-9 shrink-0 place-items-center overflow-hidden rounded-full bg-citrus text-xs font-bold text-olive">

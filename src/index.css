@@ -69,13 +69,13 @@ html.dark .bg-\[\#f8edf2\] { background-color: #45212b !important; }
 @keyframes page-enter { from { opacity: 0; transform: translateY(7px); } to { opacity: 1; transform: none; } }
 
 @keyframes comment-glow {
-  0%, 100% { opacity: 0.28; }
-  50% { opacity: 1; }
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.72; }
 }
 .comment-glow {
-  color: #ffe14a;
+  color: #ff2b2b;
   animation: comment-glow 1.4s ease-in-out infinite;
-  filter: drop-shadow(0 0 4px #fff3a3) drop-shadow(0 0 12px #f5c400);
+  filter: drop-shadow(0 0 3px #ffb4b4) drop-shadow(0 0 10px #ff2b2b);
 }
 .scrollbar-hide { scrollbar-width: none; }
 .scrollbar-hide::-webkit-scrollbar { display: none; }

@@ -6,7 +6,7 @@ const CHANGE_EVENT = "restaurant-offline-view";
 type Entry = { data: unknown; savedAt: string };
 
 /** Live status, device discovery, and stream tokens are useless or misleading when stale. /orders has its own fresher cache in the order store. */
-const SKIPPED = [/^\/orders\/?$/, /^\/orders\/events\//, /^\/technical\//, /^\/network\//];
+const SKIPPED = [/^\/orders\/?$/, /^\/orders\/events\//, /^\/technical\//, /^\/network\//, /^\/sync\//];
 
 export function cacheable(path: string) {
   const clean = path.split("?")[0];
