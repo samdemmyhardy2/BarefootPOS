@@ -24,7 +24,7 @@ export function ServerSync() {
     return () => window.clearInterval(timer);
   }, [load]);
   if (!status || status.role === "off") return null;
-  if (status.role === "server") return <div className="flex items-center gap-2 rounded-2xl bg-[#eef1fb] px-3 py-2.5 text-[12px] text-ink"><Server size={14} className="text-[#6774a1]" /><span><span className="block font-bold text-[#6774a1]">View-only copy</span>Changes are made on the restaurant laptop</span></div>;
+  if (status.role === "server") return <div className="flex items-center gap-2 rounded-2xl bg-[#eef1fb] px-3 py-2.5 text-[12px] text-ink"><Server size={14} className="text-[#6774a1]" /><span><span className="block font-bold text-[#6774a1]">Synced both ways</span>Changes here are sent to the restaurant laptop</span></div>;
 
   const state: ClientStatus = status;
   const sync = async () => {
@@ -32,7 +32,7 @@ export function ServerSync() {
     try {
       const { data } = await api.post<SyncStatus>("/sync/run", {}, { timeout: 330_000 });
       setStatus(data);
-      notify("The server has the latest data.");
+      notify("Synced with the server.");
     } catch (error) {
       notify(errorMessage(error, "Could not sync with the server."), "error");
       void load();
