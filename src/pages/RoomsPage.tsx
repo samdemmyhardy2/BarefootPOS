@@ -496,6 +496,15 @@ export function RoomsPage() {
     notify(`${stay.guestName} assigned to ${roomLabel(room.roomNumber)}.`);
     await load();
   };
+  const resizeStay = async (stay: CalendarStay, edge: "start" | "end", day: string) => {
+    const time = edge === "start" ? (stay.arriveTime || "14:00:00") : (stay.leaveTime || "11:00:00");
+    const [year, month, date] = day.split("-").map(Number);
+    const [hours = 0, minutes = 0, seconds = 0] = time.split(":").map(Number);
+    const at = new Date(year, month - 1, date, hours, minutes, seconds);
+    await api.patch(`/rooms/stays/${stay.id}`, edge === "start" ? { checkedInAt: at.toISOString() } : { expectedCheckoutAt: at.toISOString() });
+    notify(`${stay.guestName} ${edge === "start" ? "arrives" : "leaves"} ${new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "short" }).format(at)}.`);
+    await load();
+  };
   const openTimeline = async (stayId: string) => {
     setSelectedStayId(stayId);
     setTimeline(null);
@@ -729,7 +738,7 @@ export function RoomsPage() {
       <div className="mb-5 flex items-center justify-between gap-4"><div><h1 className="font-display text-2xl font-extrabold tracking-tight text-ink">Rooms</h1><p className="mt-1 text-[11px] text-muted">Who’s staying, what’s on their tab, and who arrives or leaves today.</p></div><div className="flex shrink-0 items-center gap-2">{isAdmin && <button type="button" onClick={() => setEditMode((value) => !value)} title={editMode ? "Done editing rooms" : "Edit rooms"} className={`grid h-9 w-9 place-items-center rounded-xl border ${editMode ? "border-[#f01898] bg-pink-50 text-[#d20b79]" : "border-line bg-white text-muted hover:text-ink"}`}><Pencil size={14} /></button>}{canManageStays && <button type="button" disabled={!rooms.some((room) => roomIsEmpty(room))} onClick={() => { const available = rooms.find((room) => roomIsEmpty(room)); if (available) openCheckIn(available); }} className="inline-flex h-9 items-center gap-1.5 rounded-xl bg-[#f01898] px-3.5 text-[11px] font-bold text-white shadow-sm disabled:opacity-50"><Plus size={13} /> Check in</button>}</div></div>
       {error && <p role="alert" className="mb-4 rounded-xl bg-rose-50 px-4 py-3 text-sm text-rose-700">{error}</p>}
       <div className="mb-4 inline-flex rounded-lg bg-[#fff4f9] p-0.5">{(["folios", "calendar"] as const).map((view) => <button key={view} type="button" onClick={() => setDeskView(view)} className={`h-8 rounded-md px-3 text-[11px] font-bold ${deskView === view ? "bg-white text-ink shadow-sm" : "text-muted"}`}>{view === "calendar" ? "Calendar" : "Room"}</button>)}</div>
-      {deskView === "calendar" && <RoomCalendar reloadToken={calendarToken} selectedStayId={selectedStayId} onVacant={(roomId, date) => { const room = rooms.find((item) => item.id === roomId); if (canManageStays && room && roomIsEmpty(room)) openArrival(room, date); }} onUnassigned={openAssign} onMove={canManageStays ? moveGuest : undefined} onStay={(roomId, stayId) => { const room = rooms.find((item) => item.id === roomId); if (!room) return; preferredStayRef.current = stayId; if (focusedRoomId === roomId) void openTimeline(stayId); else focusRoom(room); }} />}
+      {deskView === "calendar" && <RoomCalendar reloadToken={calendarToken} selectedStayId={selectedStayId} onVacant={(roomId, date) => { const room = rooms.find((item) => item.id === roomId); if (canManageStays && room && roomIsEmpty(room)) openArrival(room, date); }} onUnassigned={openAssign} onMove={canManageStays ? moveGuest : undefined} onResize={canManageStays ? resizeStay : undefined} onStay={(roomId, stayId) => { const room = rooms.find((item) => item.id === roomId); if (!room) return; preferredStayRef.current = stayId; if (focusedRoomId === roomId) void openTimeline(stayId); else focusRoom(room); }} />}
       {deskView === "folios" && <>
       <div className="mb-4 grid grid-cols-2 gap-2 xl:grid-cols-4">
         <Panel className="flex items-center gap-2.5 rounded-2xl p-3"><BedDouble size={16} className="text-[#ec1593]" /><div><p className="text-sm font-extrabold leading-none">{rooms.length}</p><p className="mt-1 text-[9px] text-muted">Total rooms</p></div></Panel>

@@ -135,6 +135,47 @@ function relocateStay(calendar: CalendarResponse, stay: LocalStay, fromRoomId: s
   };
 }
 type GuestDrag = { stay: LocalStay; fromRoomId: string; x: number; y: number; overRoomId: string | null };
+type ResizeEdge = "start" | "end";
+function earlierDay(left: string, right: string) {
+  return left <= right ? left : right;
+}
+function laterDay(left: string, right: string) {
+  return left >= right ? left : right;
+}
+function clampStayDay(room: LocalRoom, stay: LocalStay, edge: ResizeEdge, day: string, first: string, last: string) {
+  let next = day < first ? first : day > last ? last : day;
+  const leave = stay.leaveDate || stay.endDate;
+  const arriveAt = stay.arriveTime || "14:00:00";
+  const leaveAt = stay.leaveTime || "11:00:00";
+  if (edge === "end") {
+    if (next < stay.startDate) next = stay.startDate;
+    if (next === stay.startDate && leaveAt < arriveAt) next = isoDate(addDays(parseDate(stay.startDate), 1));
+  } else if (leave) {
+    if (next > leave) next = leave;
+    if (next === leave && arriveAt > leaveAt) next = isoDate(addDays(parseDate(leave), -1));
+  }
+  if (room.id === "unassigned") return next;
+  const others = room.stays.filter((other) => other.id !== stay.id && !other.checkedOut);
+  if (edge === "end") {
+    const ceiling = others.reduce((bound, other) => other.endDate <= stay.startDate ? bound : earlierDay(bound || other.startDate, other.startDate), "");
+    if (ceiling && next > ceiling) next = ceiling;
+  } else {
+    const floor = others.reduce((bound, other) => other.startDate >= leave ? bound : laterDay(bound, other.endDate), "");
+    if (floor && next < floor) next = floor;
+  }
+  if (edge === "end" && next < stay.startDate) next = stay.startDate;
+  if (edge === "start" && leave && next > leave) next = leave;
+  return next;
+}
+function withStayDay(calendar: CalendarResponse, roomId: string, stayId: string, edge: ResizeEdge, day: string): CalendarResponse {
+  return {
+    ...calendar,
+    rooms: calendar.rooms.map((room) => room.id !== roomId ? room : {
+      ...room,
+      stays: room.stays.map((stay) => stay.id !== stayId ? stay : edge === "start" ? { ...stay, startDate: day } : { ...stay, leaveDate: day, endDate: day }),
+    }),
+  };
+}
 function takenOn(room: LocalRoom, day: string) {
   if (room.status === "MAINTENANCE" || room.status === "ARCHIVED") return true;
   return room.stays.some((stay) => covers(stay, day));
@@ -192,7 +233,7 @@ function stayClusters(bars: PlacedStay[], keepTurnover: boolean) {
 
 export type CalendarStay = LocalStay;
 
-export function RoomCalendar({ reloadToken = 0, selectedStayId, onVacant, onStay, onUnassigned, onMove }: { reloadToken?: number; selectedStayId?: string | null; onVacant: (roomId: string, date: string) => void; onStay: (roomId: string, stayId: string) => void; onUnassigned?: (stay: CalendarStay) => void; onMove?: (stay: CalendarStay, room: { id: string; roomNumber: string }) => Promise<void> }) {
+export function RoomCalendar({ reloadToken = 0, selectedStayId, onVacant, onStay, onUnassigned, onMove, onResize }: { reloadToken?: number; selectedStayId?: string | null; onVacant: (roomId: string, date: string) => void; onStay: (roomId: string, stayId: string) => void; onUnassigned?: (stay: CalendarStay) => void; onMove?: (stay: CalendarStay, room: { id: string; roomNumber: string }) => Promise<void>; onResize?: (stay: CalendarStay, edge: ResizeEdge, day: string) => Promise<void> }) {
   const [page, setPage] = useState<(typeof SPANS)[number][0]>(14);
   const [from, setFrom] = useState(() => isoDate(addDays(new Date(), -PAST)));
   const [to, setTo] = useState(() => isoDate(addDays(new Date(), FUTURE)));
@@ -217,6 +258,9 @@ export function RoomCalendar({ reloadToken = 0, selectedStayId, onVacant, onStay
   const movingRef = useRef(false);
   const dragListeners = useRef<(() => void) | null>(null);
   const [drag, setDrag] = useState<GuestDrag | null>(null);
+  const [resizeLabel, setResizeLabel] = useState<{ x: number; y: number; text: string } | null>(null);
+  const rangeRef = useRef({ from, to });
+  rangeRef.current = { from, to };
 
   useEffect(() => {
     const requestId = ++requestRef.current;
@@ -241,12 +285,13 @@ export function RoomCalendar({ reloadToken = 0, selectedStayId, onVacant, onStay
 
   useEffect(() => () => dragListeners.current?.(), []);
   const draggingGuest = Boolean(drag);
+  const resizingGuest = Boolean(resizeLabel);
   useEffect(() => {
-    if (!draggingGuest) return;
+    if (!draggingGuest && !resizingGuest) return;
     const previous = document.body.style.cursor;
-    document.body.style.cursor = "grabbing";
+    document.body.style.cursor = draggingGuest ? "grabbing" : "ew-resize";
     return () => { document.body.style.cursor = previous; };
-  }, [draggingGuest]);
+  }, [draggingGuest, resizingGuest]);
 
   useEffect(() => {
     const query = guestQuery.trim().toLowerCase();
@@ -357,6 +402,7 @@ export function RoomCalendar({ reloadToken = 0, selectedStayId, onVacant, onStay
   };
   const grabStay = (event: ReactPointerEvent<HTMLElement>, stay: LocalStay, fromRoomId: string) => {
     if (!onMove || stay.checkedOut || event.button !== 0 || movingRef.current) return;
+    if (event.target instanceof Element && event.target.closest("[data-resize]")) return;
     const startX = event.clientX;
     const startY = event.clientY;
     const pointerId = event.pointerId;
@@ -426,6 +472,81 @@ export function RoomCalendar({ reloadToken = 0, selectedStayId, onVacant, onStay
       movingRef.current = false;
     }
   };
+  const dayUnderPointer = (roomId: string, clientX: number) => {
+    const grid = scrollerRef.current?.querySelector(`[data-room-id="${roomId}"] [data-day-grid]`);
+    if (!(grid instanceof HTMLElement)) return "";
+    const { from: start, to: end } = rangeRef.current;
+    const count = Math.max(1, dayIndex(end, start));
+    const index = Math.max(0, Math.min(count - 1, Math.floor((clientX - grid.getBoundingClientRect().left) / DAY)));
+    return isoDate(addDays(parseDate(start), index));
+  };
+  const beginResize = (event: ReactPointerEvent<HTMLElement>, stay: LocalStay, room: LocalRoom, edge: ResizeEdge) => {
+    if (!onResize || stay.checkedOut || event.button !== 0 || movingRef.current || !calendar) return;
+    event.stopPropagation();
+    event.preventDefault();
+    const origin = calendar;
+    const pointerId = event.pointerId;
+    const startX = event.clientX;
+    let active = false;
+    let nextDay = edge === "start" ? stay.startDate : (stay.leaveDate || stay.endDate);
+    const nudge = (clientX: number) => {
+      const node = scrollerRef.current;
+      if (!node) return;
+      const bounds = node.getBoundingClientRect();
+      if (clientX < bounds.left + LABEL + 36) node.scrollBy({ left: -18 });
+      else if (clientX > bounds.right - 36) node.scrollBy({ left: 18 });
+    };
+    const finish = (ev: PointerEvent) => {
+      if (ev.pointerId !== pointerId) return;
+      stopDragging();
+      setResizeLabel(null);
+      if (!active || nextDay === (edge === "start" ? stay.startDate : (stay.leaveDate || stay.endDate))) {
+        setCalendar(origin);
+        return;
+      }
+      const blockClick = (click: MouseEvent) => {
+        click.preventDefault();
+        click.stopPropagation();
+        window.removeEventListener("click", blockClick, true);
+      };
+      window.addEventListener("click", blockClick, true);
+      suppressClickRef.current = true;
+      window.setTimeout(() => {
+        suppressClickRef.current = false;
+        window.removeEventListener("click", blockClick, true);
+      }, 0);
+      movingRef.current = true;
+      void onResize(stay, edge, nextDay).catch((cause: unknown) => {
+        setCalendar(origin);
+        setError(errorMessage(cause));
+      }).finally(() => { movingRef.current = false; });
+    };
+    const move = (ev: PointerEvent) => {
+      if (ev.pointerId !== pointerId) return;
+      if (!active && Math.abs(ev.clientX - startX) < 4) return;
+      active = true;
+      ev.preventDefault();
+      const pointed = dayUnderPointer(room.id, ev.clientX);
+      if (!pointed) return;
+      const { from: start, to: end } = rangeRef.current;
+      const last = isoDate(addDays(parseDate(end), -1));
+      nextDay = clampStayDay(room, stay, edge, pointed, start, last);
+      setCalendar(withStayDay(origin, room.id, stay.id, edge, nextDay));
+      const arrival = edge === "start" ? nextDay : stay.startDate;
+      const departure = edge === "end" ? nextDay : (stay.leaveDate || stay.endDate);
+      setResizeLabel({ x: ev.clientX, y: ev.clientY, text: `${formatDay(arrival)} – ${formatDay(departure)}` });
+      nudge(ev.clientX);
+    };
+    stopDragging();
+    window.addEventListener("pointermove", move);
+    window.addEventListener("pointerup", finish);
+    window.addEventListener("pointercancel", finish);
+    dragListeners.current = () => {
+      window.removeEventListener("pointermove", move);
+      window.removeEventListener("pointerup", finish);
+      window.removeEventListener("pointercancel", finish);
+    };
+  };
   const rooms = [...(calendar?.rooms ?? [])].sort((left, right) => {
     if (left.id === "unassigned") return -1;
     if (right.id === "unassigned") return 1;
@@ -486,7 +607,7 @@ export function RoomCalendar({ reloadToken = 0, selectedStayId, onVacant, onStay
             </div>;
           })}
         </div>
-        {rooms.map((room) => <RoomRow key={room.id} room={room} from={from} span={span} today={today} now={now} selectedStayId={selectedStayId} matchIds={guestNeedle ? matchIds : null} drag={drag} onVacant={onVacant} onStay={onStay} onUnassigned={onUnassigned} onGrab={onMove ? (event, stay) => grabStay(event, stay, room.id) : undefined} clickBlocked={() => suppressClickRef.current} />)}
+        {rooms.map((room) => <RoomRow key={room.id} room={room} from={from} span={span} today={today} now={now} selectedStayId={selectedStayId} matchIds={guestNeedle ? matchIds : null} drag={drag} onVacant={onVacant} onStay={onStay} onUnassigned={onUnassigned} onGrab={onMove ? (event, stay) => grabStay(event, stay, room.id) : undefined} onResize={onResize ? (event, stay, edge) => beginResize(event, stay, room, edge) : undefined} clickBlocked={() => suppressClickRef.current} />)}
         {!rooms.length && !loading && <p className="px-4 py-10 text-center text-sm text-muted">No rooms yet.</p>}
       </div>
     </div>}
@@ -496,7 +617,9 @@ export function RoomCalendar({ reloadToken = 0, selectedStayId, onVacant, onStay
       <span className="inline-flex items-center gap-1.5"><i className="h-2.5 w-2.5 rounded-sm bg-[#fff8e6] ring-1 ring-[#f3c56b]" /> Departing</span>
       <span className="inline-flex items-center gap-1.5"><i className="h-2.5 w-2.5 rounded-sm bg-[#fff1e6] ring-1 ring-[#f6d2b4]" /> Under maintenance</span>
       <span className="inline-flex items-center gap-1.5"><i className="h-2.5 w-2.5 rounded-sm bg-[#f6f4f5] ring-1 ring-[#e6e1e4]" /> Checked out</span>
+      <span>Drag either end of a stay to change its dates</span>
     </footer>
+    {resizeLabel && createPortal(<div className="pointer-events-none fixed z-[90] rounded-md bg-ink px-2 py-1 text-[11px] font-bold text-white shadow-card" style={{ left: Math.min(resizeLabel.x + 12, window.innerWidth - 160), top: Math.max(8, resizeLabel.y - 28) }}>{resizeLabel.text}</div>, document.body)}
     {drag && createPortal(<div className={`pointer-events-none fixed z-[90] h-10 w-44 overflow-hidden rounded-md border px-2 leading-tight shadow-card ${barTone(drag.stay, today)}`} style={{ left: Math.min(drag.x + 14, window.innerWidth - 188), top: Math.min(drag.y + 14, window.innerHeight - 52) }}>
       <span className="block truncate text-[11px] font-extrabold">{drag.stay.guestName}</span>
       <span className="block truncate text-[9px] font-semibold opacity-80">{dropLabel || "Drop on a room"}</span>
@@ -504,7 +627,7 @@ export function RoomCalendar({ reloadToken = 0, selectedStayId, onVacant, onStay
   </section>;
 }
 
-function RoomRow({ room, from, span, today, now, selectedStayId, matchIds, drag, onVacant, onStay, onUnassigned, onGrab, clickBlocked }: { room: LocalRoom; from: string; span: number; today: string; now: Date; selectedStayId?: string | null; matchIds: Set<string> | null; drag: GuestDrag | null; onVacant: (roomId: string, date: string) => void; onStay: (roomId: string, stayId: string) => void; onUnassigned?: (stay: LocalStay) => void; onGrab?: (event: ReactPointerEvent<HTMLElement>, stay: LocalStay) => void; clickBlocked: () => boolean }) {
+function RoomRow({ room, from, span, today, now, selectedStayId, matchIds, drag, onVacant, onStay, onUnassigned, onGrab, onResize, clickBlocked }: { room: LocalRoom; from: string; span: number; today: string; now: Date; selectedStayId?: string | null; matchIds: Set<string> | null; drag: GuestDrag | null; onVacant: (roomId: string, date: string) => void; onStay: (roomId: string, stayId: string) => void; onUnassigned?: (stay: LocalStay) => void; onGrab?: (event: ReactPointerEvent<HTMLElement>, stay: LocalStay) => void; onResize?: (event: ReactPointerEvent<HTMLElement>, stay: LocalStay, edge: ResizeEdge) => void; clickBlocked: () => boolean }) {
   const synthetic = room.id === "unassigned";
   const placedBars = room.stays.map((stay) => placeStay(stay, from, span, today, now)).filter((bar): bar is PlacedStay => Boolean(bar));
   const checkedOutBars = placedBars.filter((bar) => bar.stay.checkedOut).map((bar) => [bar]);
@@ -523,7 +646,7 @@ function RoomRow({ room, from, span, today, now, selectedStayId, matchIds, drag,
   const dropHere = Boolean(drag && drag.fromRoomId !== room.id && drag.overRoomId === room.id && roomAccepts(room, drag.stay));
   return <div data-room-id={room.id} className={`relative flex border-b border-[#f7eef2] ${dropHere ? "z-[4] outline outline-2 -outline-offset-2 outline-[#ed168c]" : ""}`} style={{ height: 58 }}>
     <button type="button" onClick={openRoom} className={`sticky left-0 z-10 flex shrink-0 items-center border-r border-[#f6e8ee] px-3 text-left text-[12px] font-bold hover:bg-[#fff7fb] ${dropHere ? "bg-[#fff0f7]" : "bg-white"}`} style={{ width: LABEL }}><span className="truncate">{roomLabel(room.roomNumber)}</span></button>
-    <div className="relative" style={{ width: span * DAY }}>
+    <div data-day-grid className="relative" style={{ width: span * DAY }}>
       {Array.from({ length: span }, (_, index) => {
         const key = isoDate(addDays(parseDate(from), index));
         return <span key={key} className={`absolute inset-y-0 border-r border-[#f8eef3] ${key === today ? "bg-[#fff7fb]" : ""}`} style={{ left: index * DAY, width: DAY }} />;
@@ -542,9 +665,12 @@ function RoomRow({ room, from, span, today, now, selectedStayId, matchIds, drag,
           const matched = matchIds?.has(bar.stay.id) ?? false;
           const selected = selectedStayId === bar.stay.id;
           const grabbable = Boolean(onGrab && !bar.stay.checkedOut);
-          return <button key={bar.stay.id} type="button" aria-label={synthetic ? `Assign ${bar.stay.guestName} to a room` : bar.stay.guestName} aria-pressed={selected} title={grabbable ? "Drag to another room" : undefined} onPointerDown={(event) => onGrab?.(event, bar.stay)} onClick={() => openBar(bar.stay)} className={`absolute top-[8px] ${bar.stay.checkedOut ? "z-[1]" : "z-[2]"} h-10 overflow-hidden rounded-md border px-2 text-left leading-tight ${barTone(bar.stay, today)} ${matched || selected ? "ring-2 ring-[#ed168c]" : ""} ${matchIds && !matched ? "opacity-35" : ""} ${grabbable ? "cursor-grab touch-none active:cursor-grabbing" : ""} ${drag?.stay.id === bar.stay.id ? "opacity-40" : ""}`} style={{ left: bar.start * DAY + 3, width: (bar.end - bar.start) * DAY - 6 }}>
+          const resizable = Boolean(onResize && !bar.stay.checkedOut);
+          return <button key={bar.stay.id} type="button" aria-label={synthetic ? `Assign ${bar.stay.guestName} to a room` : bar.stay.guestName} aria-pressed={selected} title={resizable ? "Drag either end to change the dates, or drag the middle to another room" : grabbable ? "Drag to another room" : undefined} onPointerDown={(event) => onGrab?.(event, bar.stay)} onClick={() => openBar(bar.stay)} className={`absolute top-[8px] ${bar.stay.checkedOut ? "z-[1]" : "z-[2]"} h-10 overflow-hidden rounded-md border px-2 text-left leading-tight ${barTone(bar.stay, today)} ${matched || selected ? "ring-2 ring-[#ed168c]" : ""} ${matchIds && !matched ? "opacity-35" : ""} ${grabbable ? "cursor-grab touch-none active:cursor-grabbing" : ""} ${drag?.stay.id === bar.stay.id ? "opacity-40" : ""}`} style={{ left: bar.start * DAY + 3, width: (bar.end - bar.start) * DAY - 6 }}>
+            {resizable && <span data-resize="start" aria-hidden="true" onPointerDown={(event) => onResize?.(event, bar.stay, "start")} className="absolute inset-y-0 left-0 z-[1] w-2.5 cursor-ew-resize"><i className="absolute inset-y-2 left-0.5 w-0.5 rounded-full bg-current opacity-50" /></span>}
             <span className="block truncate text-[11px] font-extrabold">{bar.stay.guestName}</span>
             <span className="block truncate text-[9px] font-semibold opacity-80">{bar.caption}</span>
+            {resizable && <span data-resize="end" aria-hidden="true" onPointerDown={(event) => onResize?.(event, bar.stay, "end")} className="absolute inset-y-0 right-0 z-[1] w-2.5 cursor-ew-resize"><i className="absolute inset-y-2 right-0.5 w-0.5 rounded-full bg-current opacity-50" /></span>}
           </button>;
         }
         return <OverlapMenu key={group.map((bar) => bar.stay.id).join(":")} bars={group} selectedStayId={selectedStayId} faded={Boolean(matchIds && group.every((bar) => !matchIds.has(bar.stay.id)))} highlighted={Boolean(matchIds && group.some((bar) => matchIds.has(bar.stay.id)) || group.some((bar) => bar.stay.id === selectedStayId))} onOpen={openBar} onGrab={onGrab} dragging={Boolean(drag)} />;
