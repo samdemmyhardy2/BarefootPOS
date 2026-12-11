@@ -13,6 +13,7 @@ import {
   Flame,
   GlassWater,
   IceCreamCone,
+  Loader2,
   Martini,
   MessageCircle,
   Minus,
@@ -702,20 +703,17 @@ export function NewOrderPage() {
     try {
       const lines = cartLines;
       try {
-        const { data: freshCategories } = await api.get<Category[]>("/categories");
-        setCategories(freshCategories);
-        writeOrderDesk({ categories: freshCategories, tables, stays: activeStays });
         await createOrder(
           roomService ? { roomStayId: stayId, paymentMethod: "ROOM_CHECKOUT", type: "ROOM_SERVICE" } : { tableId, ...(activeSplit ? { tableSplitId: activeSplit.id } : {}) },
           lines.map(({ item, quantity, specialNotes, modifierSelections, prepStation, kitchenFlag, unitPrice }) => {
-            const selections = remapModifierSelections(freshCategories, item, modifierSelections);
+            const selections = remapModifierSelections(categories, item, modifierSelections);
             return {
             menuItemId: item.id,
             quantity,
             ...(item.manualPrice ? { unitPrice: Number(unitPrice ?? 0) } : {}),
             prepStation: item.prepStation ?? prepStation,
             kitchenFlag: Boolean(kitchenFlag),
-            modifierSelections: openModifierGroups(liveMenuItem(freshCategories, item.id) ?? item, selections).filter((group) => group.appearance !== "TEXT").map((group) => ({ groupId: group.id, optionIds: selections[group.id] ?? [] })),
+            modifierSelections: openModifierGroups(liveMenuItem(categories, item.id) ?? item, selections).filter((group) => group.appearance !== "TEXT").map((group) => ({ groupId: group.id, optionIds: selections[group.id] ?? [] })),
             ...([orderKitchenNote.trim() && `Order note: ${orderKitchenNote.trim()}`, specialNotes.trim()].filter(Boolean).length ? { specialNotes: [orderKitchenNote.trim() && `Order note: ${orderKitchenNote.trim()}`, specialNotes.trim()].filter(Boolean).join(" · ") } : {}),
             };
           }),
@@ -758,10 +756,8 @@ export function NewOrderPage() {
       const sentBar = cartLines.some((line) => line.prepStation === "BAR");
       setCart([]);
       setOrderKitchenNote("");
-      const { data } = await api.get<DiningTable[]>("/tables");
-      setTables(data);
-      await fetchOrders();
       notify(!sentKitchen && !sentBar ? "Saved on the ticket." : sentKitchen && sentBar ? "Order sent to the kitchen and the bar." : sentKitchen ? "Order sent to the kitchen." : "Order sent to the bar.");
+      void api.get<DiningTable[]>("/tables").then(({ data }) => setTables(data)).catch(() => undefined);
     } catch (e) {
       if (submittedLineIds.size) setCart((current) => current.filter((line) => !submittedLineIds.has(line.id)));
       reportError(errorMessage(e));
@@ -1342,10 +1338,11 @@ export function NewOrderPage() {
               <div className="mt-3 flex gap-2">
                 <button
                   disabled={placing || (roomService ? !stayId : !selectedTable) || !cartLines.length}
+                  aria-busy={placing}
                   onClick={() => void placeOrder()}
                   className={roomService ? "focus-ring flex h-11 min-w-0 flex-1 items-center justify-center rounded-xl bg-[#ed168c] px-3 text-center text-[13px] font-bold text-white transition hover:bg-[#d80d7c] disabled:cursor-not-allowed disabled:opacity-40" : "focus-ring flex h-11 min-w-0 flex-1 items-center justify-center rounded-xl border border-[#eadfe6] bg-white px-3 text-center text-[13px] font-bold text-ink transition hover:bg-[#fff8fb] disabled:cursor-not-allowed disabled:opacity-40"}
                 >
-                  {placing ? "Sending…" : "Send"}
+                  {placing ? <span className="inline-flex items-center gap-2"><Loader2 size={16} className="animate-spin" aria-hidden="true" /> Sending</span> : "Send"}
                 </button>
                 {!roomService && <button
                   disabled={placing || !selectedTable || !tableBill}
